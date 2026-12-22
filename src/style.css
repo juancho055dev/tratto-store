@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+@theme {
+    --color-fondo: #F8F6F2;
+    --color-arena: #ede6dc;
+    --color-oscuro: #241e1a;
+    --color-oliva: #7d8c75;
+    --color-terracota: #c26d53;
+
+    --font-Poppins: "Poppins", "sans-serif";
+}
