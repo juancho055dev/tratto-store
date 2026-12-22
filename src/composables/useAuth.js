@@ -1,18 +1,27 @@
 import { ref, computed } from 'vue'
 import { supabase } from '../lib/supabase'
 
-const ADMIN_EMAIL = 'juanbello055@gmail.com'
-
 const user = ref(null)
+const loadingAuth = ref(true)
+let listenerReady = false
 
 const isAdmin = computed(() => {
-  return user.value?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+  return user.value?.app_metadata?.role === 'admin'
 })
 
 export function useAuth() {
+  if (!listenerReady) {
+    listenerReady = true
+    supabase.auth.onAuthStateChange((_event, session) => {
+      user.value = session?.user || null
+      loadingAuth.value = false
+    })
+  }
+
   async function checkUser() {
     const { data } = await supabase.auth.getUser()
     user.value = data.user || null
+    loadingAuth.value = false
   }
 
   async function login(email, password) {
@@ -44,6 +53,7 @@ export function useAuth() {
 
   return {
     user,
+    loadingAuth,
     isAdmin,
     checkUser,
     login,

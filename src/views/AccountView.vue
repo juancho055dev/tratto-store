@@ -1,219 +1,516 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import {
-  ArrowLeft,
-  Package,
-  Clock,
-  CheckCircle2,
-  CreditCard,
-  Loader2,
-  ChevronRight,
-  ShoppingBag
-} from 'lucide-vue-next'
 import { supabase } from '../lib/supabase'
+import { useAuth } from '../composables/useAuth'
 
 const router = useRouter()
+const { user, loadingAuth, isAdmin, checkUser, login, register, logout } = useAuth()
+
+const mode = ref('login') // 'login' | 'register'
+const fullName = ref('')
+const email = ref('')
+const password = ref('')
+const submitting = ref(false)
+const errorMsg = ref('')
+const successMsg = ref('')
+
 const orders = ref([])
-const loading = ref(true)
-const user = ref(null)
+const loadingOrders = ref(false)
 
-let channel = null
-
-function statusLabel(status) {
-  if (status === 'pending_stock' || status === 'pending') return 'Verificando existencia'
-  if (status === 'awaiting_payment') return 'Pendiente por pagar'
-  if (status === 'payment_submitted') return 'Verificando pago'
-  if (status === 'confirmed') return 'Confirmado / Preparando'
-  return status || 'En proceso'
+function switchMode(nextMode) {
+  mode.value = nextMode
+  errorMsg.value = ''
+  successMsg.value = ''
 }
 
-function statusClass(status) {
-  if (status === 'pending_stock' || status === 'pending') return 'bg-amber-100 text-amber-800'
-  if (status === 'awaiting_payment') return 'bg-purple-100 text-purple-800'
-  if (status === 'payment_submitted') return 'bg-blue-100 text-blue-800'
-  if (status === 'confirmed') return 'bg-emerald-100 text-emerald-800'
-  return 'bg-gray-100 text-gray-800'
+async function fetchOrders() {
+  if (!user.value) {
+    orders.value = []
+    return
+  }
+  loadingOrders.value = true
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('user_id', user.value.id)
+    .order('created_at', { ascending: false })
+
+  if (!error) {
+    orders.value = data || []
+  }
+  loadingOrders.value = false
 }
 
-function getLocalOrderIds() {
+async function handleSubmit() {
+  errorMsg.value = ''
+  successMsg.value = ''
+  submitting.value = true
+
   try {
-    const raw = localStorage.getItem('tratto_my_orders')
-    const arr = raw ? JSON.parse(raw) : []
-    const lastId = localStorage.getItem('tratto_last_order_id')
-    if (lastId && !arr.includes(lastId)) arr.unshift(lastId)
-    return Array.isArray(arr) ? arr.filter(Boolean) : []
-  } catch {
-    return []
-  }
-}
+    if (mode.value === 'login') {
+      const { error } = await login(email.value.trim(), password.value)
+      if (error) throw error
+      password.value = ''
+    } else {
+      const { data, error } = await register(
+        email.value.trim(),
+        password.value,
+        fullName.value.trim()
+      )
+      if (error) throw error
 
-async function fetchMyOrders() {
-  loading.value = true
-  const { data: authData } = await supabase.auth.getUser()
-  user.value = authData?.user || null
-
-  const localIds = getLocalOrderIds()
-  let merged = []
-
-  if (user.value?.id) {
-    const { data, error } = await supabase
-      .from('orders')
-      .select('*')
-      .eq('user_id', user.value.id)
-      .order('created_at', { ascending: false })
-
-    if (!error && data) merged = [...data]
-  }
-
-  if (localIds.length > 0) {
-    const { data, error } = await supabase
-      .from('orders')
-      .select('*')
-      .in('id', localIds)
-      .order('created_at', { ascending: false })
-
-    if (!error && data) {
-      const existingIds = new Set(merged.map((o) => o.id))
-      for (const order of data) {
-        if (!existingIds.has(order.id)) merged.push(order)
+      if (!data.session) {
+        successMsg.value = 'Listo. Revisa tu correo para confirmar y luego inicia sesión.'
+        switchMode('login')
       }
+      password.value = ''
     }
+  } catch (err) {
+    errorMsg.value = err.message || 'No se pudo completar la acción.'
+  } finally {
+    submitting.value = false
   }
-
-  merged.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-  orders.value = merged
-  loading.value = false
 }
 
-function subscribeMyOrders() {
-  channel = supabase
-    .channel('my-orders-live')
-    .on(
-      'postgres_changes',
-      { event: 'UPDATE', schema: 'public', table: 'orders' },
-      (payload) => {
-        const idx = orders.value.findIndex((o) => o.id === payload.new.id)
-        if (idx !== -1) {
-          orders.value[idx] = payload.new
-        }
-      }
-    )
-    .subscribe()
+async function handleLogout() {
+  await logout()
+  orders.value = []
+}
+
+function formatDate(dateStr) {
+  if (!dateStr) return ''
+  return new Date(dateStr).toLocaleDateString('es-VE', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  })
 }
 
 onMounted(async () => {
-  await fetchMyOrders()
-  subscribeMyOrders()
+  await checkUser()
+  if (user.value) {
+    await fetchOrders()
+  }
 })
 
-onUnmounted(() => {
-  if (channel) supabase.removeChannel(channel)
+watch(user, (newUser) => {
+  if (newUser) {
+    fetchOrders()
+  } else {
+    orders.value = []
+  }
 })
 </script>
 
 <template>
-  <div class="min-h-screen bg-[#FAF8F5] text-carbon px-4 py-6 pb-28 relative z-0">
-    <div class="max-w-md mx-auto space-y-4 relative z-10">
-      <header class="flex items-center justify-between">
-        <button
-          type="button"
-          @click="router.push('/')"
-          class="inline-flex items-center gap-1.5 text-xs font-semibold font-Poppins text-oscuro/75 hover:text-oscuro cursor-pointer"
-        >
-          <ArrowLeft class="w-4 h-4" />
-          <span>Tienda</span>
-        </button>
+  <section class="tratto-account">
+    <div v-if="loadingAuth" class="tratto-state">Cargando cuenta...</div>
 
-        <h1 class="text-sm font-bold font-Poppins text-oscuro">Mis compras</h1>
-        <div class="w-12" />
-      </header>
-
-      <div v-if="loading" class="bg-white rounded-3xl p-8 flex justify-center border border-oscuro/8">
-        <Loader2 class="w-6 h-6 animate-spin text-oscuro/50" />
-      </div>
-
-      <div
-        v-else-if="orders.length === 0"
-        class="bg-white rounded-3xl border border-oscuro/8 p-8 text-center space-y-3"
-      >
-        <div class="w-12 h-12 mx-auto rounded-2xl bg-arena/70 flex items-center justify-center text-oscuro/50">
-          <ShoppingBag class="w-6 h-6" />
-        </div>
-        <h2 class="text-sm font-bold font-Poppins text-oscuro">Aún no tienes compras</h2>
-        <p class="text-xs font-Poppins text-oscuro/60">
-          Cuando confirmes un pedido, aquí podrás ver su estado en tiempo real y acceder para pagar.
+    <!-- SIN SESIÓN: LOGIN / REGISTRO ESTILO TRATTO -->
+    <div v-else-if="!user" class="tratto-card">
+      <div class="tratto-head">
+        <span class="tratto-kicker">TRATTO STORE</span>
+        <h1>{{ mode === 'login' ? 'Tu cuenta' : 'Crear cuenta' }}</h1>
+        <p>
+          {{
+            mode === 'login'
+              ? 'Accede para revisar tus pedidos y seguimiento.'
+              : 'Regístrate para guardar tu historial de compras.'
+          }}
         </p>
+      </div>
+
+      <div class="tratto-tabs" role="tablist">
         <button
           type="button"
-          @click="router.push('/catalogo')"
-          class="px-5 py-2 rounded-full bg-oscuro text-arena font-Poppins text-xs font-semibold hover:opacity-90 cursor-pointer"
+          class="tratto-tab"
+          :class="{ active: mode === 'login' }"
+          @click="switchMode('login')"
         >
-          Ir al catálogo
+          Iniciar sesión
+        </button>
+        <button
+          type="button"
+          class="tratto-tab"
+          :class="{ active: mode === 'register' }"
+          @click="switchMode('register')"
+        >
+          Registrarse
         </button>
       </div>
 
-      <div v-else class="space-y-3">
-        <RouterLink
-          v-for="order in orders"
-          :key="order.id"
-          :to="`/pedido/${order.id}`"
-          class="relative z-10 touch-manipulation block bg-white rounded-2xl border border-oscuro/8 p-4 shadow-xs space-y-2.5 cursor-pointer hover:border-oscuro/25 active:scale-[0.99] transition"
-        >
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <p class="text-xs font-bold font-Poppins text-oscuro flex items-center gap-1.5">
-                <Package class="w-3.5 h-3.5 text-oscuro/60" />
-                <span>{{ order.order_code || '#' + String(order.id).slice(0, 6).toUpperCase() }}</span>
-              </p>
-              <p class="text-[10px] font-Poppins text-oscuro/50 mt-0.5">
-                {{ order.created_at ? new Date(order.created_at).toLocaleString() : '' }}
-              </p>
+      <form class="tratto-form" @submit.prevent="handleSubmit">
+        <label v-if="mode === 'register'" class="tratto-field">
+          <span>Nombre completo</span>
+          <input
+            v-model="fullName"
+            type="text"
+            required
+            autocomplete="name"
+            placeholder="Ej. Juan Bello"
+          />
+        </label>
+
+        <label class="tratto-field">
+          <span>Correo electrónico</span>
+          <input
+            v-model="email"
+            type="email"
+            required
+            autocomplete="email"
+            placeholder="correo@ejemplo.com"
+          />
+        </label>
+
+        <label class="tratto-field">
+          <span>Contraseña</span>
+          <input
+            v-model="password"
+            type="password"
+            required
+            minlength="6"
+            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+            placeholder="Mínimo 6 caracteres"
+          />
+        </label>
+
+        <p v-if="errorMsg" class="tratto-msg error">{{ errorMsg }}</p>
+        <p v-if="successMsg" class="tratto-msg ok">{{ successMsg }}</p>
+
+        <button type="submit" class="tratto-btn primary" :disabled="submitting">
+          {{
+            submitting
+              ? 'Procesando...'
+              : mode === 'login'
+                ? 'Entrar'
+                : 'Crear cuenta'
+          }}
+        </button>
+      </form>
+    </div>
+
+    <!-- CON SESIÓN: PERFIL + PEDIDOS -->
+    <div v-else class="tratto-stack">
+      <div class="tratto-card profile-row">
+        <div>
+          <p class="profile-name">{{ user.user_metadata?.full_name || 'Cliente' }}</p>
+          <p class="profile-email">{{ user.email }}</p>
+          <span v-if="isAdmin" class="tratto-badge">Admin</span>
+        </div>
+        <button type="button" class="tratto-btn ghost" @click="handleLogout">
+          Cerrar sesión
+        </button>
+      </div>
+
+      <button
+        v-if="isAdmin"
+        type="button"
+        class="tratto-btn primary"
+        @click="router.push('/admin')"
+      >
+        Ir al panel Admin
+      </button>
+
+      <div class="tratto-section">
+        <div class="section-head">
+          <h2>Mis pedidos</h2>
+          <span>{{ orders.length }}</span>
+        </div>
+
+        <div v-if="loadingOrders" class="tratto-state">Cargando pedidos...</div>
+
+        <div v-else-if="orders.length === 0" class="tratto-card empty">
+          Aún no tienes pedidos asociados a esta cuenta.
+        </div>
+
+        <div v-else class="order-list">
+          <button
+            v-for="order in orders"
+            :key="order.id"
+            type="button"
+            class="tratto-card order-item"
+            @click="router.push(`/pedido/${order.id}`)"
+          >
+            <div class="order-top">
+              <strong>#{{ String(order.id).slice(0, 8) }}</strong>
+              <span class="order-status">{{ order.status }}</span>
             </div>
-
-            <span
-              :class="statusClass(order.status)"
-              class="px-2.5 py-1 rounded-full text-[10px] font-bold font-Poppins shrink-0"
-            >
-              {{ statusLabel(order.status) }}
-            </span>
-          </div>
-
-          <div class="flex items-center justify-between pt-2 border-t border-oscuro/6">
-            <div>
-              <p class="text-xs font-bold font-Poppins text-oscuro">
-                ${{ Number(order.total_usd || order.total || 0).toFixed(2) }}
-                <span v-if="order.total_bs" class="text-[11px] font-semibold text-emerald-700">
-                  · Bs. {{ Number(order.total_bs).toFixed(2) }}
-                </span>
-              </p>
-              <p
-                v-if="order.status === 'awaiting_payment'"
-                class="text-[10px] font-bold font-Poppins text-purple-700 flex items-center gap-1 mt-0.5"
-              >
-                <CreditCard class="w-3 h-3" />
-                <span>Toca aquí para pagar y enviar GPS</span>
-              </p>
-              <p
-                v-else-if="order.status === 'confirmed'"
-                class="text-[10px] font-semibold font-Poppins text-emerald-700 flex items-center gap-1 mt-0.5"
-              >
-                <CheckCircle2 class="w-3 h-3" />
-                <span>Pago verificado</span>
-              </p>
-              <p
-                v-else
-                class="text-[10px] font-Poppins text-oscuro/55 flex items-center gap-1 mt-0.5"
-              >
-                <Clock class="w-3 h-3" />
-                <span>Ver seguimiento</span>
-              </p>
+            <div class="order-bottom">
+              <span>{{ formatDate(order.created_at) }}</span>
+              <strong v-if="order.total != null">${{ Number(order.total).toFixed(2) }}</strong>
             </div>
-
-            <ChevronRight class="w-4 h-4 text-oscuro/40 shrink-0" />
-          </div>
-        </RouterLink>
+          </button>
+        </div>
       </div>
     </div>
-  </div>
+  </section>
 </template>
+
+<style scoped>
+.tratto-account {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+.tratto-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tratto-card {
+  background: #fff;
+  border: 1px solid #e6e6e6;
+  border-radius: 18px;
+  padding: 22px;
+}
+
+.tratto-head {
+  margin-bottom: 18px;
+}
+
+.tratto-kicker {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #737373;
+  margin-bottom: 6px;
+}
+
+.tratto-head h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 600;
+  color: #111;
+}
+
+.tratto-head p {
+  margin: 0;
+  font-size: 13px;
+  color: #666;
+  line-height: 1.45;
+}
+
+.tratto-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #f3f3f3;
+  margin-bottom: 18px;
+}
+
+.tratto-tab {
+  border: 0;
+  background: transparent;
+  padding: 9px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #666;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.tratto-tab.active {
+  background: #111;
+  color: #fff;
+}
+
+.tratto-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tratto-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tratto-field span {
+  font-size: 12px;
+  font-weight: 500;
+  color: #333;
+}
+
+.tratto-field input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #dcdcdc;
+  border-radius: 12px;
+  padding: 11px 13px;
+  font-size: 14px;
+  color: #111;
+  background: #fafafa;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.tratto-field input:focus {
+  border-color: #111;
+  background: #fff;
+}
+
+.tratto-btn {
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.tratto-btn.primary {
+  width: 100%;
+  border: 0;
+  background: #111;
+  color: #fff;
+  padding: 12px 16px;
+}
+
+.tratto-btn.primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tratto-btn.ghost {
+  border: 1px solid #e0e0e0;
+  background: #fff;
+  color: #111;
+  padding: 8px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tratto-btn.ghost:hover {
+  border-color: #111;
+}
+
+.tratto-msg {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.tratto-msg.error {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.tratto-msg.ok {
+  background: #f0fdf4;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+
+.profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.profile-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #111;
+}
+
+.profile-email {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #666;
+}
+
+.tratto-badge {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #111;
+  color: #fff;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #111;
+}
+
+.section-head span {
+  font-size: 12px;
+  color: #737373;
+}
+
+.order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.order-item {
+  width: 100%;
+  text-align: left;
+  padding: 15px 18px;
+  cursor: pointer;
+}
+
+.order-item:hover {
+  border-color: #111;
+}
+
+.order-top,
+.order-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.order-top {
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.order-status {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f3f3f3;
+  color: #333;
+}
+
+.order-bottom {
+  font-size: 12px;
+  color: #666;
+}
+
+.order-bottom strong {
+  color: #111;
+  font-weight: 600;
+}
+
+.tratto-state,
+.tratto-card.empty {
+  text-align: center;
+  font-size: 13px;
+  color: #666;
+}
+</style>
